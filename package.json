@@ -2,6 +2,9 @@
   "name": "cordova-plugin-android-mediastore",
   "version": "0.1.1",
   "description": "Cordova plugin for saving base64 image DataURI to the gallery in Android",
+  "scripts": {
+    "test": "node --test"
+  },
   "cordova": {
     "id": "cordova-plugin-android-mediastore",
     "platforms": [
@@ -14,6 +17,13 @@
   ],
   "author": "Soohan Park",
   "license": "MIT",
+  "engines": {
+    "cordovaDependencies": {
+      "0.1.1": {
+        "cordova-android": ">=10.0.0"
+      }
+    }
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Heartade/cordova-plugin-android-mediastore.git"
