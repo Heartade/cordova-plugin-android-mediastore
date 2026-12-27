@@ -35,15 +35,15 @@ test('store forwards the existing arguments and callbacks to Android', (t) => {
     assert.deepEqual(Array.from(args), ['aW1hZ2U=', 'Pictures/Album', 'capture.png']);
 });
 
-test('store accepts the documented call without callbacks', (t) => {
+test('store forwards a JPEG filename without requiring any new arguments', (t) => {
     const exec = t.mock.fn();
     const { store } = loadBridge(exec);
 
-    store('aW1hZ2U=', 'Pictures', 'capture.png');
+    store('aW1hZ2U=', 'Pictures', 'capture.JPEG');
 
     assert.equal(exec.mock.callCount(), 1);
     const [success, error, , , args] = exec.mock.calls[0].arguments;
     assert.equal(success, undefined);
     assert.equal(error, undefined);
-    assert.deepEqual(Array.from(args), ['aW1hZ2U=', 'Pictures', 'capture.png']);
+    assert.deepEqual(Array.from(args), ['aW1hZ2U=', 'Pictures', 'capture.JPEG']);
 });
