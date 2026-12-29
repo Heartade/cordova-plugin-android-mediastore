@@ -1,43 +1,75 @@
 package com.heartade;
 
-import org.apache.cordova.CordovaInterface;
 import org.apache.cordova.CordovaPlugin;
 import org.apache.cordova.CallbackContext;
 
 import org.json.JSONArray;
 import org.json.JSONException;
-import org.json.JSONObject;
 
 import android.content.ContentResolver;
 import android.content.Context;
-import android.content.Intent;
+import android.content.ContentValues;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
-import android.os.Environment;
-import android.util.Base64;
-import android.util.Log;
-
-import android.provider.MediaStore;
 import android.os.Build;
-import android.content.ContentValues;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.Locale;
 
-
-/**
- * This class echoes a string called from JavaScript.
- */
 public class CordovaAndroidMediaStore extends CordovaPlugin {
+
+    private enum ImageFormat {
+        PNG("image/png", Bitmap.CompressFormat.PNG),
+        JPEG("image/jpeg", Bitmap.CompressFormat.JPEG),
+        WEBP("image/webp", Bitmap.CompressFormat.WEBP);
+
+        final String mimeType;
+        final Bitmap.CompressFormat compression;
+
+        ImageFormat(String mimeType, Bitmap.CompressFormat compression) {
+            this.mimeType = mimeType;
+            this.compression = compression;
+        }
+
+        static ImageFormat forFileName(String fileName) {
+            int dot = fileName.lastIndexOf('.');
+            if (dot < 0) {
+                return PNG;
+            }
+            String extension = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+            switch (extension) {
+                case "jpg":
+                case "jpeg":
+                    return JPEG;
+                case "webp":
+                    return WEBP;
+                default:
+                    return PNG;
+            }
+        }
+
+        void write(Bitmap bitmap, OutputStream out) throws IOException {
+            Bitmap.CompressFormat outputFormat = compression;
+            if (this == WEBP && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                outputFormat = Bitmap.CompressFormat.WEBP_LOSSLESS;
+            }
+            if (out == null || !bitmap.compress(outputFormat, 100, out)) {
+                throw new IOException("Unable to encode image as " + mimeType);
+            }
+        }
+    }
 
     @Override
     public boolean execute(String action, JSONArray args, CallbackContext callbackContext) throws JSONException {
         if (action.equals("store")) {
-            //String message = args.getString(0);
             this.store(args.getString(0), args.getString(1), args.getString(2), callbackContext);
             return true;
         }
@@ -45,50 +77,66 @@ public class CordovaAndroidMediaStore extends CordovaPlugin {
     }
 
     private void store(String byteString, String fileDir, String fileName, CallbackContext callbackContext) {
-        // fileDir ex. /Pictures
-        // fileName ex. capture.jpg
-        final CordovaInterface _cordova = cordova;
-
-        cordova.getThreadPool().execute(new Runnable() {
-            CordovaInterface cordova = _cordova;
-            @Override
-            public void run() {
-                try {
-                    byte[] byteArray = Base64.decode(byteString, Base64.DEFAULT);
-                    Bitmap bitmap = BitmapFactory.decodeByteArray(byteArray, 0, byteArray.length);
-                    Context context = this.cordova.getActivity();
-                    ContentResolver contentResolver = context.getContentResolver();
-                    if(Build.VERSION.SDK_INT >= 29) {
-                        final ContentValues contentValues = new ContentValues();
-                        contentValues.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-                        contentValues.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
-                        contentValues.put(MediaStore.MediaColumns.RELATIVE_PATH, fileDir);
-                        contentValues.put(MediaStore.MediaColumns.IS_PENDING, 1);
-
-                        Uri imageUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues);
-
-                        OutputStream out = contentResolver.openOutputStream(imageUri);
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
-
-                        contentValues.clear();
-                        contentValues.put(MediaStore.Images.Media.IS_PENDING, 0);
-                        contentResolver.update(imageUri, contentValues, null, null);
-                    } else {
-                        File path = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-                        File dir = new File(path + "/" + fileDir);
-                        dir.mkdirs();
-                        File file = new File(dir, fileName);
-                        FileOutputStream out = new FileOutputStream(file);
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
-                        Uri contentUri = Uri.fromFile(file);
-                        context.sendBroadcast(new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE, contentUri));
-                    }
-                    callbackContext.success();
-                } catch (RuntimeException | IOException e) {
-                    e.printStackTrace();
-                    callbackContext.error(e.getMessage());
+        cordova.getThreadPool().execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(byteString, Base64.DEFAULT);
+                Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bitmap == null) {
+                    throw new IOException("Unable to decode image");
                 }
+                ImageFormat format = ImageFormat.forFileName(fileName);
+                Context context = cordova.getActivity();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    storeInMediaStore(context.getContentResolver(), bitmap, fileDir, fileName, format);
+                } else {
+                    File pictures = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                    File directory = new File(pictures, fileDir);
+                    if (!directory.mkdirs() && !directory.isDirectory()) {
+                        throw new IOException("Unable to create image directory");
+                    }
+                    File file = new File(directory, fileName);
+                    try (OutputStream out = new FileOutputStream(file)) {
+                        format.write(bitmap, out);
+                    }
+                    MediaScannerConnection.scanFile(context, new String[]{file.getAbsolutePath()},
+                            new String[]{format.mimeType}, null);
+                }
+                callbackContext.success();
+            } catch (RuntimeException | IOException e) {
+                callbackContext.error(e.getMessage());
             }
         });
+    }
+
+    private void storeInMediaStore(ContentResolver resolver, Bitmap bitmap,
+            String fileDir, String fileName, ImageFormat format) throws IOException {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, format.mimeType);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, fileDir);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+        Uri imageUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        if (imageUri == null) {
+            throw new IOException("Unable to create MediaStore image");
+        }
+
+        try {
+            try (OutputStream out = resolver.openOutputStream(imageUri)) {
+                format.write(bitmap, out);
+            }
+            values.clear();
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(imageUri, values, null, null) == 0) {
+                throw new IOException("Unable to publish MediaStore image");
+            }
+        } catch (RuntimeException | IOException e) {
+            try {
+                resolver.delete(imageUri, null, null);
+            } catch (RuntimeException cleanupError) {
+                e.addSuppressed(cleanupError);
+            }
+            throw e;
+        }
     }
 }
